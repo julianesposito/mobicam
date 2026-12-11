@@ -1,47 +1,66 @@
 <!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Gravity</title>
-  <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css">
-  <script src="app.js" defer></script>
-</head>
-<body>
-  <main>
-    <div id="canvas-stage">
-      <canvas id="motion-canvas" aria-label="Faint camera background with motion blobs and 50 circles with gravity and collisions"></canvas>
-    </div>
-
-    <div class="controls">
-      <button id="camera-button" type="button">Start camera</button>
-      <button id="pause-button" type="button" aria-pressed="false">Pause</button>
-      <button id="reset-circles" type="button">Reset circles</button>
-      <button id="download-button" type="button">Save PNG</button>
-      <button id="fullscreen-button" type="button">Fullscreen</button>
-      <span id="camera-status" role="status">Camera off (demo)</span>
-    </div>
-
-    <div class="controls">
-      <label for="sensitivity">Sensitivity <input id="sensitivity" type="range" min="10" max="95" value="55"> <output id="sensitivity-value" for="sensitivity">55%</output></label>
-      <label for="minimum-area">Minimum blob area <input id="minimum-area" type="range" min="2" max="100" value="12"> <output id="minimum-area-value" for="minimum-area">0.12%</output></label>
-      <label for="gravity">Gravity <input id="gravity" type="range" min="0" max="2000" value="100"> <output id="gravity-value" for="gravity">100%</output></label>
-    </div>
-
-    <div class="controls">
-      <label for="blob-style">Blob style <select id="blob-style"><option value="solid">Solid</option><option value="outline">Outline</option><option value="glow">Glow</option></select></label>
-      <label for="blob-color">Blob color <input id="blob-color" type="color" value="#c3f36b"></label>
-      <label><input id="trails" type="checkbox" checked> Motion trails</label>
-      <label><input id="mirror" type="checkbox" checked> Mirror</label>
-      <label><input id="demo" type="checkbox" checked> Demo when camera is off</label>
-      <button id="reset-button" type="button">Reset settings</button>
-    </div>
-
-    <p class="statistics"><span id="blob-count">2</span> blobs · 50 circles · <span id="motion-amount">0</span>% motion · <span id="frame-rate">0</span> detection fps</p>
-    <p id="error-notice" role="alert" hidden></p>
-    <p id="live-announcement" class="sr-only" role="status" aria-live="polite"></p>
-  </main>
-  <video id="camera-source" autoplay playsinline muted hidden aria-hidden="true"></video>
-</body>
-</html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Xiaomi 15 Ultra Camera</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101114;color:#eee;font:16px system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:16px}h1{font-size:22px}video{display:block;width:100%;height: min(65dvh,700px);background:#000;object-fit:contain;border-radius:12px}video:fullscreen{width:100%;height:100%;border-radius:0}label{display:block;margin:16px 0 6px}select,button{font:inherit;color:inherit;background:#262a31;border:1px solid #555;border-radius:8px;padding:12px}select{width:100%}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}.buttons{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}#start{background:#176449}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1c1e23;padding:12px;border-radius:8px;font-size:13px}p{color:#bfc4ce;line-height:1.5}
+</style></head><body><main><h1>Xiaomi 15 Ultra · Camera</h1><video id="preview" autoplay muted playsinline></video><label for="camera">Camera</label><select id="camera"><option value="">Automatic rear camera (main preferred)</option></select><div class="buttons"><button id="start">Start camera</button><button id="stop" disabled>Stop camera</button><button id="full" disabled>Full screen</button></div><p id="status" role="status" aria-live="polite">Tap Start camera and allow camera access.</p><pre id="info">No active camera.</pre><p>Video stays on this device. No microphone, recording, uploads or flash activation.</p></main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const video = $('preview'), camera = $('camera');
+let stream = null, busy = false, generation = 0;
+function release(){ if(stream) stream.getTracks().forEach(t=>t.stop()); stream=null; video.srcObject=null; }
+function buttons(){ $('start').disabled=busy; camera.disabled=busy; $('stop').disabled=!stream&&!busy; $('full').disabled=!stream||!video.requestFullscreen; }
+function stop(){ generation++; release(); busy=false; buttons(); $('status').textContent='Camera stopped.'; $('info').textContent='No active camera.'; }
+function mainLabel(label){ return /\b(main|primary|1\s*[x×])\b/i.test(label) && !/front|selfie|ultra.?wide|telephoto/i.test(label); }
+async function openCamera(id){
+  const constraints={width:{ideal:3840},height:{ideal:2160},frameRate:{ideal:30},torch:false};
+  if(id) constraints.deviceId={exact:id}; else constraints.facingMode={exact:'environment'};
+  return navigator.mediaDevices.getUserMedia({audio:false,video:constraints});
+}
+async function disableTorch(track){
+  const caps=track.getCapabilities?.() || {};
+  if(!caps.torch && track.getSettings().torch===undefined) return 'Torch control not exposed; never requested on.';
+  try { await track.applyConstraints({...track.getConstraints(),torch:{exact:false}}); }
+  catch(e){ try{ await track.applyConstraints({...track.getConstraints(),advanced:[{torch:false}]}); }catch(e2){return 'Could not explicitly disable torch: '+e2.message;} }
+  const value=track.getSettings().torch;
+  return value===false?'Torch confirmed off':value===true?'WARNING: torch reports ON':'Torch off requested; state not reported';
+}
+async function start(){
+  if(busy)return;
+  const token=++generation, requested=camera.value;
+  release(); busy=true; buttons(); $('status').textContent='Opening camera…'; $('info').textContent='Waiting for camera.';
+  try{
+    if(!navigator.mediaDevices?.getUserMedia) throw new Error('Camera API unavailable. Open this page in Chrome over HTTPS or localhost.');
+    let candidate=await openCamera(requested);
+    if(token!==generation){candidate.getTracks().forEach(t=>t.stop());return;}
+    stream=candidate;
+    let track=stream.getVideoTracks()[0];
+    let torch=await disableTorch(track);
+    if(token!==generation)return;
+    const devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+    if(token!==generation)return;
+    const main=devices.find(d=>mainLabel(d.label));
+    if(!requested && main && main.deviceId!==track.getSettings().deviceId){
+      release();
+      try{candidate=await openCamera(main.deviceId);}catch(e){candidate=await openCamera('');}
+      if(token!==generation){candidate.getTracks().forEach(t=>t.stop());return;}
+      stream=candidate; track=stream.getVideoTracks()[0]; torch=await disableTorch(track);
+      if(token!==generation)return;
+    }
+    if(track.getSettings().torch===true){throw new Error('Torch is still on. Camera stopped as a precaution.');}
+    camera.replaceChildren(new Option('Automatic rear camera (main preferred)',''));
+    devices.forEach((d,i)=>camera.add(new Option(d.label||`Camera ${i+1}`,d.deviceId)));
+    camera.value=requested || '';
+    video.srcObject=stream; await video.play();
+    if(token!==generation)return;
+    const settings=track.getSettings();
+    $('status').textContent='Camera active. '+torch;
+    $('info').textContent=JSON.stringify({camera:track.label,mainCamera:mainLabel(track.label)?'Label suggests main camera; not hardware verified':'Physical lens not identifiable from browser label',torchStatus:torch,settings},null,2);
+    track.addEventListener('ended',()=>{if(token===generation)stop();},{once:true});
+  }catch(e){if(token===generation){release();$('status').textContent=e.name+': '+e.message;$('info').textContent='Camera unavailable.';}}
+  finally{if(token===generation){busy=false;buttons();}}
+}
+$('start').onclick=start; $('stop').onclick=stop; camera.onchange=()=>{if(stream)start();};
+$('full').onclick=async()=>{try{await video.requestFullscreen();}catch(e){$('status').textContent='Full screen unavailable: '+e.message;}};
+window.addEventListener('pagehide',stop); buttons();
+</script></body></html>
