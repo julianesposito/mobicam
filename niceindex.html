@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gravity</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <div id="canvas-stage">
+      <canvas id="motion-canvas" aria-label="Faint camera background with motion blobs and 50 circles with gravity and collisions"></canvas>
+    </div>
+
+    <div class="controls">
+      <button id="camera-button" type="button">Start camera</button>
+      <button id="pause-button" type="button" aria-pressed="false">Pause</button>
+      <button id="reset-circles" type="button">Reset circles</button>
+      <button id="download-button" type="button">Save PNG</button>
+      <button id="fullscreen-button" type="button">Fullscreen</button>
+      <span id="camera-status" role="status">Camera off (demo)</span>
+    </div>
+
+    <div class="controls">
+      <label for="sensitivity">Sensitivity <input id="sensitivity" type="range" min="10" max="95" value="55"> <output id="sensitivity-value" for="sensitivity">55%</output></label>
+      <label for="minimum-area">Minimum blob area <input id="minimum-area" type="range" min="2" max="100" value="12"> <output id="minimum-area-value" for="minimum-area">0.12%</output></label>
+      <label for="gravity">Gravity <input id="gravity" type="range" min="0" max="2000" value="100"> <output id="gravity-value" for="gravity">100%</output></label>
+    </div>
+
+    <div class="controls">
+      <label for="blob-style">Blob style <select id="blob-style"><option value="solid">Solid</option><option value="outline">Outline</option><option value="glow">Glow</option></select></label>
+      <label for="blob-color">Blob color <input id="blob-color" type="color" value="#c3f36b"></label>
+      <label><input id="trails" type="checkbox" checked> Motion trails</label>
+      <label><input id="mirror" type="checkbox" checked> Mirror</label>
+      <label><input id="demo" type="checkbox" checked> Demo when camera is off</label>
+      <button id="reset-button" type="button">Reset settings</button>
+    </div>
+
+    <p class="statistics"><span id="blob-count">2</span> blobs · 50 circles · <span id="motion-amount">0</span>% motion · <span id="frame-rate">0</span> detection fps</p>
+    <p id="error-notice" role="alert" hidden></p>
+    <p id="live-announcement" class="sr-only" role="status" aria-live="polite"></p>
+  </main>
+  <video id="camera-source" autoplay playsinline muted hidden aria-hidden="true"></video>
+</body>
+</html>
