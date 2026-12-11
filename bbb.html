@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang='en'>
+
+<head>
+    <meta charset='utf-8'>
+    <meta name='viewport' content='width=device-width, initial-scale=1'>
+    <title>Page Title</title>
+    <link rel='stylesheet' href='main.css'>
+
+    <style>
+        .w100 {
+            width: 100%;
+            height: 10em;
+        }
+    </style>
+</head>
+
+<body>
+    <div>
+        <input type="text" id="pass" />m***************************o
+    </div>
+    <div>
+        <textarea class="w100" id="intext"></textarea>
+    </div>
+    <div onclick="enc()">Enc</div>
+    <div>
+        <textarea class="w100" id="enctext"></textarea>
+    </div>
+    <div onclick="dec()">Dec</div>
+    <div>
+        <textarea class="w100" id="outtext"></textarea>
+    </div>
+    <div>
+        <input type="file" id="fileInput" accept="image/png">
+    </div>
+    <div>
+        <canvas id="ocnv"></canvas>
+    </div>
+
+
+    <script>
+
+
+        const eof = "dsfAHo4bOA6ti4PhwC5q0g60G7BZJMDwISCG2X+Sn770PJ+5WrU258BSbzoxv5uDGmr5s";
+        var pasele = document.getElementById("pass");
+        var intextele = document.getElementById("intext");
+        var enctextele = document.getElementById("enctext");
+        var outtextele = document.getElementById("outtext");
+        var ocnv = document.getElementById("ocnv");
+        var octx = ocnv.getContext("2d", {
+            alpha: false,
+            willReadFrequently: true
+        });
+        octx.imageSmoothingEnabled = false;
+
+
+        async function enc() {
+
+            let p = pasele.value;
+
+            let intext = intextele.value;
+
+            const encrypted = await encrypt(
+                intext,
+                p
+            );
+
+
+            const payload = encrypted + eof;
+
+            let pixelsrequired = payload.length / 3;
+            let wh = Math.ceil(Math.sqrt(pixelsrequired));
+
+
+            const width = wh;
+            const height = wh;
+
+
+            const canvas = new OffscreenCanvas(wh, wh);
+
+            const ctx = canvas.getContext("2d", {
+                alpha: false,
+                willReadFrequently: true
+            });
+
+            ctx.imageSmoothingEnabled = false;
+
+
+            const imageData = ctx.createImageData(wh, wh);
+
+
+            let a = 0;
+            let ptr = 0;
+            console.log(imageData.data.length, payload.length);
+            for (let i = 0; i < imageData.data.length; i++) {
+                if (a === 3) {
+                    imageData.data[i] = 255;
+                } else {
+                    if (ptr < payload.length) {
+                        imageData.data[i] = payload.charCodeAt(ptr);
+                    } else {                      
+                            imageData.data[i] = randomBase64CharCode();
+                    }
+                    ptr++;
+                }
+                a++;
+                if (a === 4) {
+                    a = 0;
+                }
+            }
+
+            ocnv.width = wh;
+            ocnv.height = wh;
+            octx.putImageData(imageData, 0, 0);
+
+            enctextele.value = encrypted;
+        }
+
+        async function dec() {
+
+            let p = pasele.value;
+
+            let enctext = enctextele.value;
+
+
+            const decrypted = await decrypt(
+                enctext,
+                p
+            );
+
+            outtextele.value = decrypted;
+        }
+
+        async function deriveKey(password, salt) {
+            const material = await crypto.subtle.importKey(
+                "raw",
+                new TextEncoder().encode(password),
+                "PBKDF2",
+                false,
+                ["deriveKey"]
+            );
+
+            return crypto.subtle.deriveKey(
+                {
+                    name: "PBKDF2",
+                    salt: salt,
+                    iterations: 600000,
+                    hash: "SHA-256"
+                },
+                material,
+                {name: "AES-GCM", length: 256},
+                false,
+                ["encrypt", "decrypt"]
+            );
+        }
+
+        async function encrypt(text, password) {
+            const salt = crypto.getRandomValues(new Uint8Array(16));
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const key = await deriveKey(password, salt);
+
+            const encrypted = await crypto.subtle.encrypt(
+                {name: "AES-GCM", iv},
+                key,
+                new TextEncoder().encode(text)
+            );
+
+            const result = new Uint8Array([
+                ...salt,
+                ...iv,
+                ...new Uint8Array(encrypted)
+            ]);
+
+            return btoa(Array.from(result, b =>
+                String.fromCharCode(b)).join(""));
+        }
+
+        async function decrypt(text, password) {
+            const data = Uint8Array.from(atob(text),
+                c => c.charCodeAt(0));
+
+            const salt = data.slice(0, 16);
+            const iv = data.slice(16, 28);
+            const encrypted = data.slice(28);
+
+            const key = await deriveKey(password, salt);
+
+            const decrypted = await crypto.subtle.decrypt(
+                {name: "AES-GCM", iv},
+                key,
+                encrypted
+            );
+
+            return new TextDecoder().decode(decrypted);
+        }
+
+        document.getElementById("fileInput").addEventListener("change", async (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+
+
+            const image = await createImageBitmap(file, {
+                premultiplyAlpha: "none",
+                colorSpaceConversion: "none"
+            });
+
+
+            const canvas = new OffscreenCanvas(image.width, image.height);
+
+            const ctx = canvas.getContext("2d", {
+                alpha: false,
+                willReadFrequently: true
+            });
+
+            ctx.imageSmoothingEnabled = false;
+
+            ctx.drawImage(image, 0, 0);
+
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+            //document.body.appendChild(canvas);
+            //console.log(imageData);
+            //console.log(imageData.data);
+
+            let str = "";
+            let a = 0;
+            for (let i = 0; i < imageData.data.length; i++) {
+                if (a === 3) {
+
+                } else {
+                    str += String.fromCharCode(imageData.data[i]);
+                }
+
+                a++;
+                if (a === 4) {
+                    a = 0;
+                }
+
+            }
+
+            console.log(str);
+
+            enctextele.value = str.split(eof)[0];
+            //console.log(str);
+        });
+
+        function randomBase64CharCode() {
+            const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            return alphabet.charCodeAt(Math.floor(Math.random() * alphabet.length));
+        }
+    </script>
+
+</body>
+
+</html>

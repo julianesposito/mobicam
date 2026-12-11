@@ -1,0 +1,236 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+      content="width=device-width, initial-scale=1">
+<title>Multi-Webcam Viewer</title>
+
+<style>
+  body {
+    margin: 0;
+    padding: 24px;
+    background: #111827;
+    color: white;
+    font-family: Arial, sans-serif;
+  }
+
+  h1 { margin-bottom: 8px; }
+
+  button {
+    padding: 10px 18px;
+    margin: 12px 8px 16px 0;
+    cursor: pointer;
+    background: #2563eb;
+    color: white;
+    border: none;
+    border-radius: 6px;
+  }
+
+  button:hover { background: #1d4ed8; }
+
+  #cameraGrid {
+    display: grid;
+    grid-template-columns:
+      repeat(auto-fit, minmax(320px, 1fr));
+    gap: 20px;
+  }
+
+  .camera {
+    background: #1f2937;
+    padding: 12px;
+    border-radius: 10px;
+  }
+
+  canvas {
+    width: 100%;
+    background: black;
+    border-radius: 6px;
+  }
+
+  .label {
+    margin-bottom: 10px;
+    font-size: 14px;
+  }
+
+  #status { color: #93c5fd; }
+</style>
+</head>
+
+<body>
+
+<h1>Multi-Webcam Viewer</h1>
+<p id="status">Click Start Cameras to begin.</p>
+
+<button id="startBtn">Start Cameras</button>
+<button id="stopBtn">Stop Cameras</button>
+
+<div id="cameraGrid"></div>
+
+<script>
+const grid = document.getElementById("cameraGrid");
+const status = document.getElementById("status");
+
+let cameras = [];
+let running = false;
+
+async function startCameras() {
+  await stopCameras();
+  running = true;
+
+  status.textContent = "Requesting camera permission...";
+
+  try {
+    // Request permission first so device labels
+    // and available cameras can be enumerated.
+    const permissionStream =
+      await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: false
+      });
+
+    const devices =
+      await navigator.mediaDevices.enumerateDevices();
+
+    const webcams = devices.filter(
+      device => device.kind === "videoinput"
+    );
+
+    // Release the temporary permission stream.
+    permissionStream.getTracks().forEach(
+      track => track.stop()
+    );
+
+    if (!running) return;
+
+    status.textContent =
+      `Found ${webcams.length} webcam(s).`;
+
+    for (let i = 0; i < webcams.length; i++) {
+      if (!running) break;
+      await createCamera(webcams[i], i);
+    }
+
+  } catch (error) {
+    status.textContent =
+      "Camera access failed: " + error.message;
+    console.error(error);
+  }
+}
+
+async function createCamera(device, index) {
+  const container = document.createElement("div");
+  container.className = "camera";
+
+  const label = document.createElement("div");
+  label.className = "label";
+  label.textContent =
+    device.label || `Camera ${index + 1}`;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 480;
+
+  container.appendChild(label);
+  container.appendChild(canvas);
+  grid.appendChild(container);
+
+  const camera = {
+    stream: null,
+    video: null,
+    canvas,
+    animationId: null
+  };
+
+  cameras.push(camera);
+
+  try {
+    const stream =
+      await navigator.mediaDevices.getUserMedia({
+  audio: false,
+  video: {
+    width: { ideal: 256 },
+    height: { ideal: 192 },
+    frameRate: { ideal: 25, max: 25 }
+  }
+});
+
+    if (!running) {
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+
+    const video = document.createElement("video");
+    video.srcObject = stream;
+    video.muted = true;
+    video.playsInline = true;
+
+    camera.stream = stream;
+    camera.video = video;
+
+    await video.play();
+
+    if (!running) return;
+
+    const ctx = canvas.getContext("2d");
+
+    function draw() {
+      if (!running) return;
+
+      if (video.readyState >= 2) {
+        ctx.drawImage(
+          video,
+          0, 0,
+          canvas.width,
+          canvas.height
+        );
+      }
+
+      camera.animationId =
+        requestAnimationFrame(draw);
+    }
+
+    draw();
+
+  } catch (error) {
+    label.textContent +=
+      " — Error: " + error.message;
+    console.error(device.label, error);
+  }
+}
+
+async function stopCameras() {
+  running = false;
+
+  for (const camera of cameras) {
+    if (camera.animationId !== null) {
+      cancelAnimationFrame(camera.animationId);
+    }
+
+    if (camera.stream) {
+      camera.stream.getTracks().forEach(
+        track => track.stop()
+      );
+    }
+
+    if (camera.video) {
+      camera.video.pause();
+      camera.video.srcObject = null;
+    }
+  }
+
+  cameras = [];
+  grid.innerHTML = "";
+  status.textContent = "Cameras stopped.";
+}
+
+document.getElementById("startBtn")
+  .addEventListener("click", startCameras);
+
+document.getElementById("stopBtn")
+  .addEventListener("click", stopCameras);
+</script>
+
+</body>
+</html>

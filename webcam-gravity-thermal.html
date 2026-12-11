@@ -1,0 +1,125 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Webcam Gravity</title><style>
+*{box-sizing:border-box}body{margin:0;background:#080c15;color:#e4edf9;font:14px system-ui}main{display:grid;grid-template-columns:270px 1fr;min-height:100dvh}aside{padding:24px;background:#111827;border-right:1px solid #293449}h1{font-size:24px;margin:0 0 8px}p{color:#9daec5;line-height:1.5}label{display:block;margin:22px 0}output{float:right;color:#65e5dc}input[type=range]{width:100%;accent-color:#65e5dc;margin-top:10px}button{background:#65e5dc;color:#10202b;border:0;border-radius:8px;padding:12px;font-weight:700;cursor:pointer;width:100%;margin:5px 0}button:disabled{opacity:.45}button.secondary{background:#253249;color:white}section{position:relative;min-width:0;min-height:420px}canvas{position:absolute;width:100%;height:100%;display:block}#stats{position:absolute;top:16px;left:16px;pointer-events:none;color:#a5b8ce;font:12px monospace}small{display:block;color:#9daec5;margin-top:12px;overflow-wrap:anywhere}@media(max-width:650px){main{grid-template-columns:1fr}section{height:65vh;grid-row:1}aside{border:0}}
+#cameraPreview{position:absolute;right:12px;bottom:12px;width:min(160px,30%);height:auto;max-height:25%;object-fit:contain;transform:scaleX(-1);border:1px solid #53657b;border-radius:6px;background:#080c15;pointer-events:none;z-index:2}#cameraPreview[hidden]{display:none}</style></head><body><main><aside><h1>Webcam gravity</h1><p>Bright thermal regions become gravity (luminance ≥ 128). Circles attract particles outside and repel overlapping particles.</p><button id="start">Start webcam</button><button id="stop" class="secondary" disabled>Stop webcam</button><small id="status" role="status">Demo mode · no camera active</small><div id="controls"></div><label><input type="checkbox" id="show" checked> Show gravity blobs</label><label><input type="checkbox" id="showPreview" checked> Show camera preview</label><button id="reset" class="secondary">Reset particles</button><p>Camera frames stay on your device. The optional camera thumbnail is local; no video is uploaded.</p></aside><section id="stage"><canvas id="display"></canvas><div id="stats"></div><video id="cameraPreview" muted playsinline autoplay hidden aria-label="Live camera preview"></video></section></main><script>
+'use strict';
+const $=id=>document.getElementById(id), settings={diameter:24,gravity:0.8,repulsion:3,count:900,spacing:36,neighbors:0,margin:1000};
+for(const [key,name,min,max,step] of [['diameter','Blob diameter (px)',6,80,1],['gravity','Gravity strength',0,3,.05],['repulsion','Collision repulsion (bounce)',0,10,.1],['count','Visible particle density',100,2500,100],['margin','Extended field margin (px)',0,2000,50],['spacing','Blob spacing (px)',2,90,2],['neighbors','Minimum adjacent circles',0,8,1]]){const label=document.createElement('label'),out=document.createElement('output'),input=document.createElement('input');label.textContent=name;out.value=settings[key];input.type='range';Object.assign(input,{min,max,step,value:settings[key]});input.setAttribute('aria-label',name);input.oninput=()=>{settings[key]=Number(input.value);out.value=input.value;if(key==='margin')reset()};label.append(out,input);$('controls').append(label)}
+// Neither of these elements is ever appended to the document.
+const video=document.createElement('video');video.muted=true;video.playsInline=true;
+const preview=$('cameraPreview');function updatePreview(){preview.hidden=!stream||!$('showPreview').checked;} $('showPreview').onchange=updatePreview;
+const capture=document.createElement('canvas');const pixels=capture.getContext('2d',{willReadFrequently:true});
+const canvas=$('display'),ctx=canvas.getContext('2d');let W=1,H=1,stream=null,blobs=[],particles=[],lastSample=-Infinity,lastFrame=0;
+function resize(){const r=$('stage').getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2);W=Math.max(1,r.width);H=Math.max(1,r.height);canvas.width=Math.round(W*d);canvas.height=Math.round(H*d);ctx.setTransform(d,0,0,d,0,0);ctx.fillStyle='#080c15';ctx.fillRect(0,0,W,H);lastSample=-Infinity}new ResizeObserver(resize).observe($('stage'));resize();
+const PARTICLE_LIFETIME=10000;
+function population(){return Math.round(settings.count*(W+2*settings.margin)*(H+2*settings.margin)/(W*H));}
+function outsideField(p){return p.x < -settings.margin || p.x > W+settings.margin || p.y < -settings.margin || p.y > H+settings.margin;}
+function particle(){return{born:performance.now(),x:Math.random()*(W+2*settings.margin)-settings.margin,y:Math.random()*(H+2*settings.margin)-settings.margin,vx:(Math.random()-.5)*2,vy:(Math.random()-.5)*2}}function reset(){particles=Array(population()).fill(null)}reset();$('reset').onclick=reset;
+$('start').onclick=async()=>{if(!navigator.mediaDevices?.getUserMedia){$('status').textContent='Camera requires HTTPS or localhost and a supported browser.';return} $('start').disabled=true;try{stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480},facingMode:'user'},audio:false});video.srcObject=stream;await video.play();preview.srcObject=stream;updatePreview();preview.play().catch(()=>{});$('stop').disabled=false;$('status').textContent='Camera active · processing locally';lastSample=-Infinity;stream.getVideoTracks()[0].addEventListener('ended',stop)}catch(e){stop();$('status').textContent='Camera unavailable: '+e.message}};
+function stop(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.pause();video.srcObject=null;preview.pause();preview.srcObject=null;updatePreview();$('start').disabled=false;$('stop').disabled=true;$('status').textContent='Demo mode · no camera active';lastSample=-Infinity}$('stop').onclick=stop;window.addEventListener('pagehide',stop);
+function sample(t){
+ blobs=[];const spacing=settings.spacing,nx=Math.max(1,Math.floor(W/spacing)),ny=Math.max(1,Math.floor(H/spacing));
+ if(stream){
+  if(video.readyState<2||!video.videoWidth)return;
+  const cw=nx,ch=ny;
+  if(capture.width!==cw||capture.height!==ch){capture.width=cw;capture.height=ch;}
+  pixels.setTransform(-1,0,0,1,cw,0);
+  pixels.imageSmoothingEnabled=false;
+  const vw=video.videoWidth,vh=video.videoHeight,ratio=W/H;let sw=vw,sh=vh;
+  if(vw/vh>ratio)sw=vh*ratio;else sh=vw/ratio;
+  pixels.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,cw,ch);
+  const data=pixels.getImageData(0,0,cw,ch).data;
+  for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
+   const i=4*(y*nx+x);
+   const luminance=(data[i]*2126+data[i+1]*7152+data[i+2]*722)/10000;
+   if(luminance>=128)blobs.push({x:(x+.5)*W/nx,y:(y+.5)*H/ny,gx:x,gy:y});
+  }
+ }else{
+  for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
+   const a=(x+.5)/nx,b=(y+.5)/ny;
+   const luminance=Math.max(0,Math.min(255,(.19-Math.hypot(a-.5-.18*Math.sin(t*.0006),b-.5-.17*Math.cos(t*.0008)))*3500));
+   if(luminance>=128)blobs.push({x:a*W,y:b*H,gx:x,gy:y});
+  }
+ }
+if(settings.neighbors>0){
+ const occupied=new Uint8Array(nx*ny);
+ for(const b of blobs) occupied[b.gy*nx+b.gx]=1;
+ blobs=blobs.filter(b=>{
+  let count=0;
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+   if(dx===0&&dy===0)continue;
+   const x=b.gx+dx,y=b.gy+dy;
+   if(x>=0&&x<nx&&y>=0&&y<ny)count+=occupied[y*nx+x];
+  }
+  return count>=settings.neighbors;
+ });
+}}
+
+// Solid union: exact circle tests, swept collisions, and free-space recovery.
+let solid=[], buckets=new Map(), cell=32, escapeMap=null;
+const key=(x,y)=>`${x},${y}`;
+function buildSolid(r){
+ solid=blobs; buckets=new Map(); escapeMap=null; cell=Math.max(16,r);
+ for(const b of solid) for(let y=Math.floor((b.y-r)/cell);y<=Math.floor((b.y+r)/cell);y++) for(let x=Math.floor((b.x-r)/cell);x<=Math.floor((b.x+r)/cell);x++){
+  const k=key(x,y); if(!buckets.has(k))buckets.set(k,[]); buckets.get(k).push(b);
+ }
+}
+function blocked(x,y,r){return (buckets.get(key(Math.floor(x/cell),Math.floor(y/cell)))||[]).some(b=>(x-b.x)**2+(y-b.y)**2<r*r);}
+function recover(p,r){
+ if(!blocked(p.x,p.y,r))return true;
+ // Multi-source flood fill gives every occupied grid cell a free destination.
+ if(!escapeMap){
+  const nx=Math.max(1,Math.ceil(W/3)),ny=Math.max(1,Math.ceil(H/3)),n=nx*ny, dst=new Int32Array(n).fill(-1),q=new Int32Array(n);let head=0,tail=0;
+  for(let i=0;i<n;i++)if(!blocked((i%nx+.5)*W/nx,(Math.floor(i/nx)+.5)*H/ny,r)){dst[i]=i;q[tail++]=i;}
+  while(head<tail){const i=q[head++],x=i%nx,y=Math.floor(i/nx);for(const j of [x>0?i-1:-1,x<nx-1?i+1:-1,y>0?i-nx:-1,y<ny-1?i+nx:-1])if(j>=0&&dst[j]<0){dst[j]=dst[i];q[tail++]=j;}}
+  escapeMap={nx,ny,dst};
+ }
+ const {nx,ny,dst}=escapeMap,i=Math.min(nx-1,Math.max(0,Math.floor(p.x/W*nx)))+nx*Math.min(ny-1,Math.max(0,Math.floor(p.y/H*ny))),j=dst[i];
+ if(j<0)return false;
+ p.x=(j%nx+.5)*W/nx;p.y=(Math.floor(j/nx)+.5)*H/ny;p.vx=0;p.vy=0;return true;
+}
+function spawnFree(r,t){
+ const p=particle();p.born=t;
+ for(let i=0;i<128;i++){
+  p.x=Math.random()*(W+2*settings.margin)-settings.margin;p.y=Math.random()*(H+2*settings.margin)-settings.margin;
+  if(!blocked(p.x,p.y,r))return p;
+ }
+ // Fall back to the existing free-space search for densely occupied scenes.
+ if(recover(p,r))return p;
+ return null;
+}
+function moveSolid(p,dt,r){
+ const dx=p.vx*dt,dy=p.vy*dt,A=dx*dx+dy*dy;let hit=1,normal=null;
+ if(A>1e-12){const seen=new Set();for(let y=Math.floor(Math.min(p.y,p.y+dy)/cell);y<=Math.floor(Math.max(p.y,p.y+dy)/cell);y++)for(let x=Math.floor(Math.min(p.x,p.x+dx)/cell);x<=Math.floor(Math.max(p.x,p.x+dx)/cell);x++)for(const b of buckets.get(key(x,y))||[]){
+  if(seen.has(b))continue;seen.add(b);const ox=p.x-b.x,oy=p.y-b.y,B=ox*dx+oy*dy,C=ox*ox+oy*oy-r*r,D=B*B-A*C;
+  if(B>=0||D<0)continue;const t=(-B-Math.sqrt(D))/A;if(t>=-1e-8&&t<hit){hit=Math.max(0,t);normal={x:(ox+dx*hit)/r,y:(oy+dy*hit)/r};}
+ }}
+ const travel=normal?Math.max(0,hit-0.02/Math.sqrt(A)):1;p.x+=dx*travel;p.y+=dy*travel;
+ if(normal){const vn=p.vx*normal.x+p.vy*normal.y;if(vn<0){const bounce=1+Math.min(1,settings.repulsion/10);p.vx-=bounce*vn*normal.x;p.vy-=bounce*vn*normal.y;}}
+ return recover(p,r);
+}
+let oldRadius=-1;
+function frame(t){requestAnimationFrame(frame);const dt=Math.min(2,(t-(lastFrame||t))/16.667);lastFrame=t;const r=settings.diameter/2,R=r+1.25+.03;
+ if(t-lastSample>80||oldRadius!==R){sample(t);lastSample=t;oldRadius=R;buildSolid(R);}
+ const target=population();while(particles.length<target)particles.push(null);particles.length=target;
+ for(let i=0;i<particles.length;i++){
+  const p=particles[i];
+  if(!p){
+   // Stagger initial ages, including after reset or a failed spawn.
+   const fresh=spawnFree(R,t);
+   if(fresh)fresh.born=t-Math.random()*PARTICLE_LIFETIME;
+   particles[i]=fresh;
+  }else if(t-p.born>=PARTICLE_LIFETIME||outsideField(p)){
+   particles[i]=spawnFree(R,t);
+  }
+ }
+ ctx.fillStyle='rgba(8,12,21,.22)';ctx.fillRect(0,0,W,H);
+ // Erase old trails inside the current union even when blobs are hidden.
+ ctx.fillStyle='#080c15';ctx.beginPath();for(const b of blobs){ctx.moveTo(b.x+r,b.y);ctx.arc(b.x,b.y,r,0,Math.PI*2)}ctx.fill();
+ if($('show').checked){ctx.fillStyle='rgba(45,170,180,.12)';ctx.strokeStyle='rgba(80,220,220,.28)';ctx.fill();ctx.stroke();}
+ ctx.fillStyle='#c5f7ff';ctx.beginPath();for(const p of particles){if(!p||!recover(p,R))continue;let ax=0,ay=0;for(const b of blobs){const dx=b.x-p.x,dy=b.y-p.y,f=settings.gravity*160/Math.pow(dx*dx+dy*dy+r*r+64,1.5);ax+=dx*f;ay+=dy*f;}
+ p.vx=(p.vx+ax*dt)*Math.pow(.985,dt);p.vy=(p.vy+ay*dt)*Math.pow(.985,dt);const speed=Math.hypot(p.vx,p.vy);if(speed>9){p.vx*=9/speed;p.vy*=9/speed;}
+ if(!moveSolid(p,dt,R))continue;if(p.x < -1.25 || p.x > W+1.25 || p.y < -1.25 || p.y > H+1.25)continue;ctx.moveTo(p.x+1.25,p.y);ctx.arc(p.x,p.y,1.25,0,Math.PI*2);}
+ ctx.fill();$('stats').textContent=`${blobs.length} gravity sources · ${particles.filter(p=>p&&p.x>=0&&p.x<=W&&p.y>=0&&p.y<=H).length} visible / ${particles.filter(Boolean).length} total particles · margin ${settings.margin}px · ${stream?'LIVE':'DEMO'}`;
+}
+requestAnimationFrame(frame);
+</script></body></html>
