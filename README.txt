@@ -1,4 +1,4 @@
-XIAOMI DUAL MOTION CAMERA — progressive web app v4.1
+XIAOMI DUAL MOTION CAMERA — progressive web app v4.2
 
 INSTALL
 - Extract all files into the same folder of an HTTPS static web server.
@@ -7,7 +7,8 @@ INSTALL
 - App display is completely black, with no previews, controls or status text.
   Tap anywhere once to start both cameras, and allow camera permission.
   Tap again to stop both; tap again to restart. Leaving the app permanently
-  stops the streams. While hidden, motion monitoring is paused.
+  stops the streams. When another app comes to the foreground, monitoring
+  continues on available frames on a best-effort basis.
 - Android/Chrome may show camera privacy indicators, permission dialogs,
   download prompts, and navigation UI. These are not hidden by the app.
   An error dialog appears if both cameras cannot run concurrently.
@@ -29,7 +30,7 @@ CONCURRENT CAMERA BEHAVIOR
   The browser chooses the rear physical lens; the main sensor is not
   guaranteed by the standardized facingMode constraint.
 - Android and Chrome may not expose concurrent camera support even if
-  supported by native camera apps. A stalled or unavailable camera stops
+  supported by native camera apps. An ended camera or persistent foreground camera stall stops
   the pair; no sequential switching or silent single-camera fallback.
 - Motion analysis is 160x120 at 5 Hz, sensitivity 70, requiring two
   consecutive positive comparisons, with five-second per-camera cooldown.
@@ -64,3 +65,24 @@ CHROME COMPATIBILITY FIX
 - Replace all files on the HTTPS server. Open the app online, reload,
   then close and reopen. If the old version persists, clear site data
   for just that app's URL (this also resets camera/download permissions).
+
+BACKGROUND MODE (BEST EFFORT)
+- Switch to another app after starting both cameras. The motion timer and
+  both streams are retained if the browser allows it. Pixel processing
+  and PNG download requests proceed on fresh frames while hidden.
+- A hidden stream that is temporarily muted or stalled is not treated as
+  a fatal timeout. After more than two seconds without fresh frames, motion
+  history is reset; monitoring resumes on the next frames.
+- If a camera ends, both are stopped; error notice is shown when returning
+  to the foreground. Wake lock is released while hidden and requested again
+  on return. No attempt is made to bypass Android privacy indicators,
+  permission controls, operating-system suspension, or browser download
+  restrictions.
+- Android can suspend the browser, freeze its JavaScript, or revoke camera
+  access, and background downloads may be blocked. No capture is possible
+  while suspended or after the page is destroyed. Verify in Downloads
+  by testing motion during a short switch to another application.
+- For dependable ongoing background capture, a native Android app using
+  a camera foreground service, user-initiated capture, and an ongoing
+  notification is the appropriate architecture. Hardware concurrency and
+  OS restrictions still apply.

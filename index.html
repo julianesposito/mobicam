@@ -22,9 +22,10 @@ const CONFIG={
   sampleWidth:160,sampleHeight:120,sampleInterval:200,
   sensitivity:70,positiveFrames:2,cooldownMs:5000,stallMs:10000
 };
-const APP_VERSION='4.1';
+const APP_VERSION='4.2';
 const cameras=new Map();
 let phase='idle',generation=0,timer=null,wakeLock=null,wakePending=false,wakeEpoch=0;
+let deferredError=null;
 const installedFull=()=>matchMedia('(display-mode: fullscreen)').matches;
 const log=(...args)=>console.info('[Dual Motion Camera]',...args);
 
@@ -81,7 +82,9 @@ function stop(){
 function fail(message){
   stop();
   console.error(message);
-  alert(message+'\n\nBoth cameras have been stopped. Tap the black screen to try again.');
+  const notice=message+'\n\nBoth cameras have been stopped. Tap the black screen to try again.';
+  if(document.hidden)deferredError=notice;
+  else alert(notice);
 }
 async function requestFullscreen(){
   if(installedFull()||document.fullscreenElement)return;
@@ -241,9 +244,13 @@ function detect(c){
   const now=performance.now(),v=c.video;
   if(c.track.readyState==='ended')throw new Error(c.side+' camera stopped.');
   if(c.track.muted||v.readyState<2||!v.videoWidth||v.currentTime===c.lastTime){
-    if(now-c.lastFrameAt>CONFIG.stallMs)throw new Error(c.side+' camera stopped delivering frames.');
+    // Hidden pages may be temporarily throttled or have their camera
+    // tracks muted. Wait for fresh frames instead of stopping on a timeout.
+    if(!document.hidden&&now-c.lastFrameAt>CONFIG.stallMs)throw new Error(c.side+' camera stopped delivering frames.');
     return;
   }
+  // Don't count a scene change across an extended suspension as motion.
+  if(now-c.lastFrameAt>CONFIG.sampleInterval*10){c.previous=null;c.consecutive=0;}
   c.lastTime=v.currentTime;c.lastFrameAt=now;
   c.ctx.drawImage(v,0,0,c.sample.width,c.sample.height);
   const rgba=c.ctx.getImageData(0,0,c.sample.width,c.sample.height).data;
@@ -262,7 +269,9 @@ function detect(c){
   }
 }
 function detectAll(){
-  if(phase!=='running'||document.hidden)return;
+  // Best effort: process live frames even when an app switch hides the page.
+  // Chrome/Android can still suspend JS, camera access, or downloads.
+  if(phase!=='running')return;
   // Each camera has independent motion history and cooldown.
   try{for(const c of cameras.values())detect(c);}
   catch(e){fail('Camera monitoring failed: '+e.message);}
@@ -274,9 +283,25 @@ document.addEventListener('click',event=>{
   else stop();
 });
 document.addEventListener('visibilitychange',()=>{
-  for(const c of cameras.values())resetCamera(c);
-  if(document.hidden)releaseWake();
-  else requestWake();
+  if(document.hidden){
+    // Screen Wake Lock is limited to visible documents. The camera streams
+    // and motion timer are intentionally left running if the browser allows.
+    releaseWake();
+    log('Hidden: continuing motion monitoring on available camera frames.');
+    return;
+  }
+  if(deferredError){
+    const notice=deferredError;deferredError=null;alert(notice);
+  }
+  for(const c of cameras.values()){
+    resetCamera(c);
+    // Some mobile browsers pause playback on app switch. Resume existing
+    // live tracks on return, but never silently reacquire ended cameras.
+    if(c.track.readyState==='live'&&c.video.paused){
+      c.video.play().catch(e=>console.warn('Video playback resume failed:',e));
+    }
+  }
+  requestWake();
 });
 window.addEventListener('pagehide',stop);
 window.addEventListener('pageshow',requestWake);

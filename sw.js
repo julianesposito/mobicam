@@ -1,7 +1,7 @@
 'use strict';
 // Cache only the app shell; camera frames and downloads are never cached.
 const PREFIX='motion-camera:'+self.registration.scope+':';
-const CACHE=PREFIX+'v4.1-split-constraints';
+const CACHE=PREFIX+'v4.2-background';
 const ASSETS=['./index.html','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>{
   event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(ASSETS.map(path=>new Request(new URL(path,self.registration.scope),{cache:'reload'})))).then(()=>self.skipWaiting()));
