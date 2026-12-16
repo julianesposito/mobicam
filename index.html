@@ -22,7 +22,7 @@ const CONFIG={
   sampleWidth:160,sampleHeight:120,sampleInterval:200,
   sensitivity:70,positiveFrames:2,cooldownMs:5000,stallMs:10000
 };
-const sides=['rear','front'];
+const APP_VERSION='4.1';
 const cameras=new Map();
 let phase='idle',generation=0,timer=null,wakeLock=null,wakePending=false,wakeEpoch=0;
 const installedFull=()=>matchMedia('(display-mode: fullscreen)').matches;
@@ -89,12 +89,14 @@ async function requestFullscreen(){
   catch(e){console.warn('Fullscreen unavailable:',e);}
 }
 
+// Chromium requires ImageCapture controls (torch) to be applied separately
+// from MediaStream controls (resolution, facing mode, resize mode, etc.).
 async function turnTorchOff(track){
   const cap=track.getCapabilities?.()||{};
   if(cap.torch||track.getSettings().torch!==undefined){
-    try{await track.applyConstraints({...track.getConstraints(),torch:{exact:false}});}
+    try{await track.applyConstraints({torch:{exact:false}});}
     catch(e){
-      try{await track.applyConstraints({...track.getConstraints(),advanced:[{torch:false}]});}
+      try{await track.applyConstraints({advanced:[{torch:false}]});}
       catch(e2){console.warn('Torch control unavailable:',e2);}
     }
   }
@@ -106,7 +108,7 @@ function checkToken(token){
 async function openCamera(side,token){
   const facing=side==='rear'?'environment':'user';
   const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{
-    facingMode:{exact:facing},torch:false,resizeMode:{ideal:"none"}
+    facingMode:{exact:facing},resizeMode:{ideal:"none"}
   }});
   let c;
   try{
@@ -152,8 +154,9 @@ async function maximizeResolution(c,token){
   const capabilities=c.track.getCapabilities?.()||{};
   const maxWidth=capabilities.width?.max;
   const maxHeight=capabilities.height?.max;
-  const constraints={...c.track.getConstraints()};
-  delete constraints.frameRate;
+  // Construct video-only constraints from scratch. getConstraints() can
+  // contain torch/ImageCapture settings and must not be spread here.
+  const constraints={facingMode:{exact:c.side==='rear'?'environment':'user'}};
   // No software crop/upscale if the browser exposes this constraint.
   if(capabilities.resizeMode?.includes('none'))constraints.resizeMode={exact:'none'};
   const width=Number.isFinite(maxWidth)&&maxWidth>0?Math.floor(maxWidth):null;
@@ -182,13 +185,20 @@ async function start(){
     fail('Camera API unavailable. Use Chrome with the app hosted over HTTPS.');return;
   }
   const token=++generation;phase='starting';
+  let stage='opening rear camera';
   try{
     // Open both devices at browser defaults, then negotiate resolutions.
     // No motion capture occurs until both high-resolution streams are live.
     await openCamera('rear',token);checkToken(token);
+    stage='opening front camera';
     await openCamera('front',token);checkToken(token);
+    stage='verifying initial concurrent streams';
     await verifyPair(token);checkToken(token);
-    for(const c of cameras.values())await maximizeResolution(c,token);
+    for(const c of cameras.values()){
+      stage='negotiating '+c.side+' maximum resolution';
+      await maximizeResolution(c,token);
+    }
+    stage='verifying high-resolution concurrent streams';
     await verifyPair(token);checkToken(token);
     for(const c of cameras.values()){
       resetCamera(c);
@@ -202,7 +212,7 @@ async function start(){
     requestWake();
     log('Both camera streams active.');
   }catch(e){
-    if(token===generation)fail('Could not start simultaneous front and rear cameras at their requested maximum resolutions: '+(e.message||'Unknown error')+'. Your browser or phone may not support concurrent high-resolution camera capture.');
+    if(token===generation)fail('Dual Motion Camera v'+APP_VERSION+' — '+stage+': '+(e.name||'Error')+': '+(e.message||'Unknown error')+'.');
   }
 }
 

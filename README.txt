@@ -1,4 +1,4 @@
-XIAOMI DUAL MOTION CAMERA — progressive web app
+XIAOMI DUAL MOTION CAMERA — progressive web app v4.1
 
 INSTALL
 - Extract all files into the same folder of an HTTPS static web server.
@@ -48,3 +48,19 @@ CONCURRENT CAMERA BEHAVIOR
 - PNG files at maximum video resolution can be large; check storage,
   device temperature and browser canvas limits. Existing installs: upload
   all files to the same HTTPS folder, reopen online, close and relaunch.
+
+CHROME COMPATIBILITY FIX
+- Torch controls are sent in their own applyConstraints calls, with no width,
+  height, facingMode, resizeMode or frame-rate settings. Resolution calls
+  are built from scratch and contain only ordinary video constraints.
+- Camera opening no longer includes torch in getUserMedia constraints.
+  The app never asks for torch activation. Where supported it explicitly
+  turns torch off in a separate call; stops if the browser reports torch on.
+- This addresses Chrome's "Mixing ImageCapture and non-ImageCapture
+  constraints is not currently supported" exception.
+- If a different error occurs, the dialog reports the version, the stage
+  and browser error, to distinguish a device concurrency issue from a
+  settings issue.
+- Replace all files on the HTTPS server. Open the app online, reload,
+  then close and reopen. If the old version persists, clear site data
+  for just that app's URL (this also resets camera/download permissions).
