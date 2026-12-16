@@ -1,123 +1,279 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Xiaomi 15 Ultra Camera</title>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" href="./icon-192.png">
+<title>Dual Motion Camera</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#101114;color:#eee;font:16px system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:16px}h1{font-size:22px}video{display:block;width:100%;height: min(65dvh,700px);background:#000;object-fit:contain;border-radius:12px}video:fullscreen{width:100%;height:100%;border-radius:0}label{display:block;margin:16px 0 6px}select,button{font:inherit;color:inherit;background:#262a31;border:1px solid #555;border-radius:8px;padding:12px}select{width:100%}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}.buttons{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}#start{background:#176449}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1c1e23;padding:12px;border-radius:8px;font-size:13px}p{color:#bfc4ce;line-height:1.5}
-input[type=range]{width:100%;accent-color:#42bd91}input[type=number]{background:#262a31;color:inherit;border:1px solid #555;border-radius:8px;padding:8px;width:100px;font:inherit}fieldset{border:1px solid #555;border-radius:12px;margin:16px 0;padding:14px}legend{font-weight:bold}meter{width:100%;height:18px}#motionStatus{overflow-wrap:anywhere}</style></head><body><main><h1>Xiaomi 15 Ultra · Camera</h1><video id="preview" autoplay muted playsinline></video><label for="camera">Camera</label><select id="camera"><option value="">Automatic rear camera (main preferred)</option></select><div class="buttons"><button id="start">Start camera</button><button id="stop" disabled>Stop camera</button><button id="full" disabled>Full screen</button></div><p id="status" role="status" aria-live="polite">Tap Start camera and allow camera access.</p><fieldset><legend>Motion detection</legend><label><input id="armed" type="checkbox" checked> Enable automatic PNG downloads</label><label for="sensitivity">Sensitivity: <output id="sensitivityValue">70</output>%</label><input id="sensitivity" type="range" min="1" max="100" value="70"><label for="cooldown">Minimum seconds between snapshots</label><input id="cooldown" type="number" min="1" max="3600" step="1" value="5"><p>Changed pixels: <output id="motionPercent">0.0%</output><br><meter id="motionMeter" min="0" max="100" value="0"></meter></p><p>Download attempts: <output id="count">0</output></p><p id="motionStatus" role="status">Waiting for camera.</p><button id="snapshot" disabled>Download test snapshot</button><p>Chrome may ask permission for multiple automatic downloads. Keep this page visible and the phone awake.</p></fieldset><pre id="info">No active camera.</pre><p>Video stays on this device. No microphone, recording, uploads or flash activation.</p></main>
+html,body{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:#000;color:#000;overscroll-behavior:none;touch-action:manipulation}
+:fullscreen{background:#000}
+</style>
+</head>
+<body aria-label="Dual motion camera. Tap to start or stop both cameras.">
 <script>
 'use strict';
-const $ = id => document.getElementById(id);
-const video = $('preview'), camera = $('camera');
-let stream = null, busy = false, generation = 0;
-const sample = document.createElement('canvas');
-sample.width=160; sample.height=120;
-const ctx=sample.getContext('2d',{willReadFrequently:true});
-const capture=document.createElement('canvas');
-let timer=null, previous=null, lastSave=-Infinity, count=0, consecutive=0;
-function resetMotion(){previous=null;consecutive=0; $('motionPercent').textContent='0.0%'; $('motionMeter').value=0;}
-function stopMotion(){clearInterval(timer);timer=null;resetMotion();$('motionStatus').textContent='Camera inactive.';}
-function saveSnapshot(){
-  if(!stream || video.readyState<2 || !video.videoWidth) return false;
-  try {
-    capture.width=video.videoWidth;capture.height=video.videoHeight;
-    capture.getContext('2d').drawImage(video,0,0);
-    const dataURL=capture.toDataURL('image/png');
-    if(!dataURL.startsWith('data:image/png')) throw new Error('PNG encoding failed');
-    const now=new Date(), pad=n=>String(n).padStart(2,'0');
-    const stamp=`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}-${String(now.getMilliseconds()).padStart(3,'0')}`;
-    const link=document.createElement('a');
-    link.href=dataURL;link.download=`motion_${stamp}.png`;
-    document.body.appendChild(link);
-    try{link.click();}finally{link.remove();}
-    lastSave=performance.now();$('count').textContent=++count;
-    $('motionStatus').textContent=`PNG download requested: ${capture.width} × ${capture.height}, ${now.toLocaleTimeString()}.`;
-    return true;
-  }catch(e){$('motionStatus').textContent='Snapshot error: '+e.message;return false;}
-  finally{capture.width=0;capture.height=0;}
+
+// Change these values here if required; the app has no visible controls.
+const CONFIG={
+  sampleWidth:160,sampleHeight:120,sampleInterval:200,
+  sensitivity:70,positiveFrames:2,cooldownMs:5000,stallMs:10000
+};
+const sides=['rear','front'];
+const cameras=new Map();
+let phase='idle',generation=0,timer=null,wakeLock=null,wakePending=false,wakeEpoch=0;
+const installedFull=()=>matchMedia('(display-mode: fullscreen)').matches;
+const log=(...args)=>console.info('[Dual Motion Camera]',...args);
+
+function createCamera(side,stream){
+  const video=document.createElement('video'); // Never appended to the DOM.
+  video.autoplay=true;video.muted=true;video.playsInline=true;
+  const sample=document.createElement('canvas'); // Detached analysis canvas.
+  sample.width=CONFIG.sampleWidth;sample.height=CONFIG.sampleHeight;
+  const capture=document.createElement('canvas'); // Detached full-size PNG canvas.
+  capture.width=0;capture.height=0;
+  return {side,stream,track:stream.getVideoTracks()[0],video,sample,
+    ctx:sample.getContext('2d',{willReadFrequently:true}),capture,
+    previous:null,consecutive:0,lastSave:-Infinity,lastTime:-1,lastFrameAt:performance.now(),count:0};
 }
-function detectMotion(){
-  if(!stream || !$('armed').checked || document.hidden || video.readyState<2 || !video.videoWidth){resetMotion();return;}
+function resetCamera(c){
+  c.previous=null;c.consecutive=0;c.lastTime=-1;c.lastFrameAt=performance.now();
+}
+function closeCamera(c){
+  c.stream.getTracks().forEach(t=>t.stop());
+  c.video.pause();c.video.srcObject=null;
+  c.capture.width=0;c.capture.height=0;
+  c.sample.width=0;c.sample.height=0;
+}
+function stopStreams(){
+  clearInterval(timer);timer=null;
+  for(const c of cameras.values())closeCamera(c);
+  cameras.clear();
+}
+function releaseWake(){
+  wakeEpoch++;
+  const lock=wakeLock;wakeLock=null;
+  if(lock&&!lock.released)lock.release().catch(()=>{});
+}
+function shouldWake(){return phase==='running'&&!document.hidden;}
+async function requestWake(){
+  if(!shouldWake()||wakePending||(wakeLock&&!wakeLock.released))return;
+  if(!navigator.wakeLock?.request){log('Wake Lock API unavailable.');return;}
+  const token=wakeEpoch;wakePending=true;
   try{
-    ctx.drawImage(video,0,0,sample.width,sample.height);
-    const rgba=ctx.getImageData(0,0,sample.width,sample.height).data;
-    const gray=new Uint8Array(sample.width*sample.height);
-    const sensitivity=Number($('sensitivity').value);
-    const pixelThreshold=40-0.28*sensitivity;
-    const areaThreshold=12-0.11*sensitivity;
-    let changed=0;
-    for(let i=0,j=0;i<gray.length;i++,j+=4){
-      gray[i]=(77*rgba[j]+150*rgba[j+1]+29*rgba[j+2])>>8;
-      if(previous && Math.abs(gray[i]-previous[i])>=pixelThreshold)changed++;
-    }
-    const hadPrevious=!!previous;previous=gray;
-    const percent=100*changed/gray.length;
-    $('motionPercent').textContent=percent.toFixed(1)+'%';$('motionMeter').value=percent;
-    consecutive=hadPrevious && percent>=areaThreshold?consecutive+1:0;
-    const seconds=Math.max(1,Math.min(3600,Number($('cooldown').value)||5));
-    if(consecutive>=2 && performance.now()-lastSave>=seconds*1000){
-      consecutive=0;
-      if(!saveSnapshot())lastSave=performance.now();
-    }
-  }catch(e){resetMotion();$('motionStatus').textContent='Motion detection error: '+e.message;}
+    const lock=await navigator.wakeLock.request('screen');
+    if(token!==wakeEpoch||!shouldWake()){await lock.release();return;}
+    wakeLock=lock;
+    lock.addEventListener('release',()=>{
+      if(wakeLock===lock){wakeLock=null;log('Wake lock released; will retry.');}
+    },{once:true});
+    log('Wake lock acquired.');
+  }catch(e){console.warn('Wake lock unavailable:',e);}
+  finally{wakePending=false;}
 }
-function startMotion(){stopMotion();lastSave=-Infinity;$('motionStatus').textContent=$('armed').checked?'Monitoring for motion…':'Motion detection disabled.';timer=setInterval(detectMotion,200);}
-$('armed').onchange=()=>{resetMotion();$('motionStatus').textContent=$('armed').checked?'Motion detection enabled.':'Motion detection disabled.';};
-$('sensitivity').oninput=()=>{$('sensitivityValue').textContent=$('sensitivity').value;resetMotion();};
-$('snapshot').onclick=saveSnapshot;
-document.addEventListener('visibilitychange',resetMotion);
-function release(){ stopMotion(); if(stream) stream.getTracks().forEach(t=>t.stop()); stream=null; video.srcObject=null; }
-function buttons(){ $('snapshot').disabled=busy||!stream; $('start').disabled=busy; camera.disabled=busy; $('stop').disabled=!stream&&!busy; $('full').disabled=!stream||!video.requestFullscreen; }
-function stop(){ generation++; release(); busy=false; buttons(); $('status').textContent='Camera stopped.'; $('info').textContent='No active camera.'; }
-function mainLabel(label){ return /\b(main|primary|1\s*[x×])\b/i.test(label) && !/front|selfie|ultra.?wide|telephoto/i.test(label); }
-async function openCamera(id){
-  const constraints={width:{ideal:3840},height:{ideal:2160},frameRate:{ideal:30},torch:false};
-  if(id) constraints.deviceId={exact:id}; else constraints.facingMode={exact:'environment'};
-  return navigator.mediaDevices.getUserMedia({audio:false,video:constraints});
+function stop(){
+  generation++;phase='idle';
+  stopStreams();releaseWake();
 }
-async function disableTorch(track){
-  const caps=track.getCapabilities?.() || {};
-  if(!caps.torch && track.getSettings().torch===undefined) return 'Torch control not exposed; never requested on.';
-  try { await track.applyConstraints({...track.getConstraints(),torch:{exact:false}}); }
-  catch(e){ try{ await track.applyConstraints({...track.getConstraints(),advanced:[{torch:false}]}); }catch(e2){return 'Could not explicitly disable torch: '+e2.message;} }
-  const value=track.getSettings().torch;
-  return value===false?'Torch confirmed off':value===true?'WARNING: torch reports ON':'Torch off requested; state not reported';
+function fail(message){
+  stop();
+  console.error(message);
+  alert(message+'\n\nBoth cameras have been stopped. Tap the black screen to try again.');
+}
+async function requestFullscreen(){
+  if(installedFull()||document.fullscreenElement)return;
+  try{await document.documentElement.requestFullscreen?.();}
+  catch(e){console.warn('Fullscreen unavailable:',e);}
+}
+
+async function turnTorchOff(track){
+  const cap=track.getCapabilities?.()||{};
+  if(cap.torch||track.getSettings().torch!==undefined){
+    try{await track.applyConstraints({...track.getConstraints(),torch:{exact:false}});}
+    catch(e){
+      try{await track.applyConstraints({...track.getConstraints(),advanced:[{torch:false}]});}
+      catch(e2){console.warn('Torch control unavailable:',e2);}
+    }
+  }
+  if(track.getSettings().torch===true)throw new Error('Camera reports that its torch is on.');
+}
+function checkToken(token){
+  if(token!==generation)throw new DOMException('Operation cancelled','AbortError');
+}
+async function openCamera(side,token){
+  const facing=side==='rear'?'environment':'user';
+  const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{
+    facingMode:{exact:facing},torch:false,resizeMode:{ideal:"none"}
+  }});
+  let c;
+  try{
+    checkToken(token);
+    c=createCamera(side,stream);
+    if(!c.track)throw new Error('No video track was returned.');
+    const actual=c.track.getSettings().facingMode;
+    if(actual&&actual!==facing)throw new Error('Browser returned the wrong facing mode.');
+    cameras.set(side,c);
+    await turnTorchOff(c.track);checkToken(token);
+    c.video.srcObject=stream;
+    await c.video.play();checkToken(token);
+    return c;
+  }catch(e){
+    if(c){
+      if(cameras.get(side)===c)cameras.delete(side);
+      closeCamera(c);
+    }else stream.getTracks().forEach(t=>t.stop());
+    throw e;
+  }
+}
+function delay(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
+async function verifyPair(token){
+  const rear=cameras.get('rear'),front=cameras.get('front');
+  if(!rear||!front)throw new Error('Two separate camera streams were not available.');
+  const a=rear.track.getSettings().deviceId,b=front.track.getSettings().deviceId;
+  if(a&&b&&a===b)throw new Error('Browser returned the same device for both streams.');
+  // Confirm both video clocks actually advance, not merely that streams exist.
+  const baseline=[rear.video.currentTime,front.video.currentTime];
+  const deadline=performance.now()+8000;
+  while(performance.now()<deadline){
+    checkToken(token);
+    if([rear,front].every((c,i)=>c.track.readyState==='live'&&!c.track.muted&&
+      c.video.readyState>=2&&c.video.videoWidth>0&&c.video.currentTime>baseline[i]))return;
+    if([rear,front].some(c=>c.track.readyState==='ended'))break;
+    await delay(150);
+  }
+  throw new Error('Both cameras did not deliver live frames concurrently.');
+}
+// Negotiate each maximum independently after BOTH streams have opened.
+// Reported maxima are per dimension and may not form a supported pair.
+async function maximizeResolution(c,token){
+  const capabilities=c.track.getCapabilities?.()||{};
+  const maxWidth=capabilities.width?.max;
+  const maxHeight=capabilities.height?.max;
+  const constraints={...c.track.getConstraints()};
+  delete constraints.frameRate;
+  // No software crop/upscale if the browser exposes this constraint.
+  if(capabilities.resizeMode?.includes('none'))constraints.resizeMode={exact:'none'};
+  const width=Number.isFinite(maxWidth)&&maxWidth>0?Math.floor(maxWidth):null;
+  const height=Number.isFinite(maxHeight)&&maxHeight>0?Math.floor(maxHeight):null;
+  const ideal={...constraints,width:{ideal:width||16384},height:{ideal:height||16384}};
+  if(width&&height){
+    try{
+      await c.track.applyConstraints({...ideal,width:{exact:width},height:{exact:height}});
+    }catch(e){
+      checkToken(token);
+      if(e.name!=='OverconstrainedError')throw e;
+      // The maxima might describe different native modes. Let the browser
+      // choose the closest supported combination, not a fixed lower preset.
+      await c.track.applyConstraints(ideal);
+    }
+  }else{
+    await c.track.applyConstraints(ideal);
+  }
+  checkToken(token);
+  await turnTorchOff(c.track);checkToken(token);
+  log(c.side,'reported maximum:',width,height,'negotiated:',c.track.getSettings());
 }
 async function start(){
-  if(busy)return;
-  const token=++generation, requested=camera.value;
-  release(); busy=true; buttons(); $('status').textContent='Opening camera…'; $('info').textContent='Waiting for camera.';
+  if(phase!=='idle')return;
+  if(!navigator.mediaDevices?.getUserMedia){
+    fail('Camera API unavailable. Use Chrome with the app hosted over HTTPS.');return;
+  }
+  const token=++generation;phase='starting';
   try{
-    if(!navigator.mediaDevices?.getUserMedia) throw new Error('Camera API unavailable. Open this page in Chrome over HTTPS or localhost.');
-    let candidate=await openCamera(requested);
-    if(token!==generation){candidate.getTracks().forEach(t=>t.stop());return;}
-    stream=candidate;
-    let track=stream.getVideoTracks()[0];
-    let torch=await disableTorch(track);
-    if(token!==generation)return;
-    const devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
-    if(token!==generation)return;
-    const main=devices.find(d=>mainLabel(d.label));
-    if(!requested && main && main.deviceId!==track.getSettings().deviceId){
-      release();
-      try{candidate=await openCamera(main.deviceId);}catch(e){candidate=await openCamera('');}
-      if(token!==generation){candidate.getTracks().forEach(t=>t.stop());return;}
-      stream=candidate; track=stream.getVideoTracks()[0]; torch=await disableTorch(track);
-      if(token!==generation)return;
+    // Open both devices at browser defaults, then negotiate resolutions.
+    // No motion capture occurs until both high-resolution streams are live.
+    await openCamera('rear',token);checkToken(token);
+    await openCamera('front',token);checkToken(token);
+    await verifyPair(token);checkToken(token);
+    for(const c of cameras.values())await maximizeResolution(c,token);
+    await verifyPair(token);checkToken(token);
+    for(const c of cameras.values()){
+      resetCamera(c);
+      c.track.addEventListener('ended',()=>{
+        if(token===generation&&phase==='running')fail(c.side+' camera ended unexpectedly.');
+      },{once:true});
+      log(c.side,'active video resolution:',c.video.videoWidth,c.video.videoHeight,c.track.getSettings());
     }
-    if(track.getSettings().torch===true){throw new Error('Torch is still on. Camera stopped as a precaution.');}
-    camera.replaceChildren(new Option('Automatic rear camera (main preferred)',''));
-    devices.forEach((d,i)=>camera.add(new Option(d.label||`Camera ${i+1}`,d.deviceId)));
-    camera.value=requested || '';
-    video.srcObject=stream; await video.play();
-    if(token!==generation)return;
-    startMotion();
-    const settings=track.getSettings();
-    $('status').textContent='Camera active. '+torch;
-    $('info').textContent=JSON.stringify({camera:track.label,mainCamera:mainLabel(track.label)?'Label suggests main camera; not hardware verified':'Physical lens not identifiable from browser label',torchStatus:torch,settings},null,2);
-    track.addEventListener('ended',()=>{if(token===generation)stop();},{once:true});
-  }catch(e){if(token===generation){release();$('status').textContent=e.name+': '+e.message;$('info').textContent='Camera unavailable.';}}
-  finally{if(token===generation){busy=false;buttons();}}
+    phase='running';
+    timer=setInterval(detectAll,CONFIG.sampleInterval);
+    requestWake();
+    log('Both camera streams active.');
+  }catch(e){
+    if(token===generation)fail('Could not start simultaneous front and rear cameras at their requested maximum resolutions: '+(e.message||'Unknown error')+'. Your browser or phone may not support concurrent high-resolution camera capture.');
+  }
 }
-$('start').onclick=start; $('stop').onclick=stop; camera.onchange=()=>{if(stream)start();};
-$('full').onclick=async()=>{try{await video.requestFullscreen();}catch(e){$('status').textContent='Full screen unavailable: '+e.message;}};
-window.addEventListener('pagehide',stop); buttons();
-</script></body></html>
+
+function fileStamp(){
+  const now=new Date(),pad=n=>String(n).padStart(2,'0');
+  return now.getFullYear()+'-'+pad(now.getMonth()+1)+'-'+pad(now.getDate())+'_'+
+    pad(now.getHours())+'-'+pad(now.getMinutes())+'-'+pad(now.getSeconds())+'-'+
+    String(now.getMilliseconds()).padStart(3,'0');
+}
+function saveSnapshot(c){
+  const v=c.video,canvas=c.capture;
+  try{
+    canvas.width=v.videoWidth;canvas.height=v.videoHeight;
+    canvas.getContext('2d').drawImage(v,0,0);
+    const dataURL=canvas.toDataURL('image/png');
+    if(!dataURL.startsWith('data:image/png'))throw new Error('PNG encoding failed.');
+    const link=document.createElement('a');
+    link.href=dataURL;link.download=c.side+'_motion_'+fileStamp()+'.png';
+    document.body.appendChild(link);
+    try{link.click();}finally{link.remove();}
+    log('PNG download requested:',link.download,++c.count);
+  }catch(e){console.error(c.side+' snapshot failed:',e);}
+  finally{canvas.width=0;canvas.height=0;c.lastSave=performance.now();}
+}
+function detect(c){
+  const now=performance.now(),v=c.video;
+  if(c.track.readyState==='ended')throw new Error(c.side+' camera stopped.');
+  if(c.track.muted||v.readyState<2||!v.videoWidth||v.currentTime===c.lastTime){
+    if(now-c.lastFrameAt>CONFIG.stallMs)throw new Error(c.side+' camera stopped delivering frames.');
+    return;
+  }
+  c.lastTime=v.currentTime;c.lastFrameAt=now;
+  c.ctx.drawImage(v,0,0,c.sample.width,c.sample.height);
+  const rgba=c.ctx.getImageData(0,0,c.sample.width,c.sample.height).data;
+  const gray=new Uint8Array(c.sample.width*c.sample.height);
+  const pixelThreshold=40-0.28*CONFIG.sensitivity,areaThreshold=12-0.11*CONFIG.sensitivity;
+  let changed=0;
+  for(let i=0,j=0;i<gray.length;i++,j+=4){
+    gray[i]=(77*rgba[j]+150*rgba[j+1]+29*rgba[j+2])>>8;
+    if(c.previous&&Math.abs(gray[i]-c.previous[i])>=pixelThreshold)changed++;
+  }
+  const motion=!!c.previous&&100*changed/gray.length>=areaThreshold;
+  c.previous=gray;
+  c.consecutive=motion?c.consecutive+1:0;
+  if(c.consecutive>=CONFIG.positiveFrames&&now-c.lastSave>=CONFIG.cooldownMs){
+    c.consecutive=0;saveSnapshot(c);
+  }
+}
+function detectAll(){
+  if(phase!=='running'||document.hidden)return;
+  // Each camera has independent motion history and cooldown.
+  try{for(const c of cameras.values())detect(c);}
+  catch(e){fail('Camera monitoring failed: '+e.message);}
+}
+
+document.addEventListener('click',event=>{
+  if(!event.isTrusted)return; // Ignore the synthetic clicks used for PNG downloads.
+  if(phase==='idle'){requestFullscreen();start();}
+  else stop();
+});
+document.addEventListener('visibilitychange',()=>{
+  for(const c of cameras.values())resetCamera(c);
+  if(document.hidden)releaseWake();
+  else requestWake();
+});
+window.addEventListener('pagehide',stop);
+window.addEventListener('pageshow',requestWake);
+setInterval(requestWake,15000);
+if('serviceWorker' in navigator&&window.isSecureContext){
+  navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline setup failed:',e));
+}
+</script>
+</body>
+</html>

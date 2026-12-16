@@ -1,0 +1,25 @@
+{
+  "id": "./",
+  "name": "Xiaomi 15 Ultra Dual Motion Camera",
+  "short_name": "Dual Camera",
+  "description": "Concurrent front and rear motion-triggered PNG capture at maximum available video resolution.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
